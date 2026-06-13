@@ -1,82 +1,179 @@
-# Three-Tier Application Deployment using Docker Compose
+(Non-Docker) Deploy the Three-Tier App to EC2 (Step-by-step)
 
+This section describes how to deploy the project to a single AWS EC2 instance without using Docker. It installs Node.js, MySQL, Nginx and runs the backend with PM2 while serving the built React frontend with Nginx.
 
-![Architecture](assets/Infra.gif)
+Prerequisites
+- An AWS account and an SSH key pair.
+- Security group allowing SSH (22) from your IP and HTTP (80) from 0.0.0.0/0. Optionally allow 3500 only from your IP for testing.
 
-This repository showcases the deployment of a three-tier application using Docker Compose. The application consists of a MySQL database, a Node.js backend, and a React.js frontend.
+1) Launch and SSH into EC2
 
+	# Example (replace with your key and IP)
+	ssh -i ~/path/to/key.pem ubuntu@EC2_PUBLIC_IP
 
-# Dockerizing and Deploying Three-Tier Full Stack Applications
-- Deployed multi-tier full-stack applications using Docker and Docker Compose, ensuring seamless integration and scalability.
-- Configured custom networks and volumes for efficient container communication and data persistence across Node.js and React.js applications.
-- Managed MySQL databases within Docker containers, ensuring data integrity and availability through effective volume management.
+2) Update and install core packages
 
+	sudo apt update && sudo apt upgrade -y
+	sudo apt install -y build-essential curl git nginx mysql-server
 
-## Prerequisites
+3) Install Node.js LTS and PM2
 
-Before you begin, make sure you have the following installed:
+	curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+	sudo apt install -y nodejs
+	sudo npm install -g pm2
 
-- [Docker](https://www.docker.com/get-started)
-- [Docker Compose](https://docs.docker.com/compose/install/)
+4) Configure MySQL and create DB/user
 
-## Project Structure
+	sudo mysql_secure_installation
+	sudo mysql -u root -p
+	# in mysql shell:
+	CREATE DATABASE school;
+	CREATE USER 'appuser'@'localhost' IDENTIFIED BY 'mysql123';
+	GRANT ALL PRIVILEGES ON school.* TO 'appuser'@'localhost';
+	FLUSH PRIVILEGES;
+	EXIT;
 
-- **frontend**: Dockerfile and related files for the React.js frontend.
-- **backend**: Dockerfile and related files for the Node.js backend.
-- **docker-compose.yml**: Docker Compose configuration file.
-- **student-teacher-app**: Code for the frontend application.
-- **backend**: Code for the backend application.
+	# Create tables
+	mysql -u appuser -pmysql123 school -e "CREATE TABLE student (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(40), roll_number INT, class VARCHAR(16)); CREATE TABLE teacher (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(40), subject VARCHAR(40), class VARCHAR(16));"
 
-## Deployment Steps
+5) Copy or clone the project
 
-1. **Clone the Repository:**
-   ```bash
-   git clone <repository-url>
-   cd <repository-directory>
-   ```
+	# using git
+	git clone https://github.com/USERNAME/REPO.git
+	cd REPO/Docker-Compose-Projects
 
-2. **Build and Run Docker Containers:**
-    Use Docker Compose to build and run all containers:
-    ```bash
-    docker-compose up -d
-    ```
+6) Backend setup and run
 
-3. **Access the Application:**
+	cd backend
+	# create .env matching server.js keys
+	cat > .env <<EOF
+host=localhost
+user=appuser
+password=mysql123
+database=school
+EOF
 
-    Open your favourite browser and visit http://localhost:80. Explore the MERN stack application!
+	npm install
+	# test run
+	node server.js
 
-### MYSQL Configuration
-``` bash
-CREATE DATABASE school;
-USE school;
-CREATE TABLE student (id INT AUTO_INCREMENT PRIMARY KEY, name varchar(40), roll_number int, class varchar(16));
-CREATE TABLE teacher (id INT AUTO_INCREMENT PRIMARY KEY, name varchar(40), subject varchar(40), class varchar(16));
+	# run with pm2 for production
+	pm2 start server.js --name backend
+	pm2 save
+	pm2 startup systemd
+	# run the command printed by pm2 startup with sudo
+
+7) Frontend build and serve with Nginx
+
+	cd ../frontend
+	npm install
+	# set API URL used by browser (optional, we'll proxy with nginx below)
+	# edit frontend/.env: REACT_APP_API_BASE_URL=http://EC2_PUBLIC_IP:3500
+	npm run build
+
+	sudo rm -rf /var/www/three-tier
+	sudo mkdir -p /var/www/three-tier
+	sudo cp -r build/* /var/www/three-tier/
+
+8) Configure Nginx to serve the frontend and proxy API
+
+	sudo tee /etc/nginx/sites-available/three-tier > /dev/null <<'NGINX'
+server {
+		listen 80;
+		server_name _;
+
+		root /var/www/three-tier;
+		index index.html;
+
+		location / {
+				try_files $uri /index.html;
+		}
+
+		location /addteacher {
+				proxy_pass http://127.0.0.1:3500/addteacher;
+				proxy_http_version 1.1;
+				proxy_set_header Upgrade $http_upgrade;
+				proxy_set_header Connection 'upgrade';
+				proxy_set_header Host $host;
+				proxy_cache_bypass $http_upgrade;
+		}
+
+		location /teacher {
+				proxy_pass http://127.0.0.1:3500/teacher;
+				proxy_set_header Host $host;
+		}
+}
+NGINX
+
+	sudo ln -sf /etc/nginx/sites-available/three-tier /etc/nginx/sites-enabled/three-tier
+	sudo nginx -t
+	sudo systemctl restart nginx
+
+9) Verify and test
+
+	# Backend logs
+	pm2 logs backend
+
+	# API test from the server
+	curl -sS http://127.0.0.1:3500/teacher
+
+	# From your laptop open in browser:
+	http://EC2_PUBLIC_IP
+
+10) Auto-start and systemd (optional)
+
+	# PM2 already generates a startup script for the node process. If you prefer systemd units for nginx or other services, create them under /etc/systemd/system and enable.
+
+Security notes
+- Keep MySQL bound to localhost (do not open 3306 publicly).
+- Do not commit `.env` files with secrets — use parameter store or secrets manager for production.
+
+Need help?
+- I can add a sample `systemd` unit for the backend or a ready `nginx.conf` file in the repo. Tell me what you prefer.
+
+---
+
+Quick non-Docker quickstart (serve frontend from backend)
+
+Follow these exact commands on the EC2 instance after you have cloned or copied the repository. This uses the backend to serve the built React app (no Nginx required) and runs the backend with PM2.
+
+1) Build the frontend
+
+```bash
+cd ~/Three-Tier-Applications/frontend
+npm install
+npm run build
 ```
-## Data Persistence
-    Data persistence is ensured by using Docker volumes. If the MySQL container is deleted, data remains available and is automatically added to a new Docker container by providing the same Docker volume.
 
-    Feel free to explore and modify the Docker Compose file and related files to enhance your understanding of containerization and deployment using Docker Compose! Happy coding! 🚀
+2) Configure and start the backend
 
+```bash
+cd ../backend
+# create .env with local DB credentials (example)
+cat > .env <<EOF
+host=localhost
+user=appuser
+password=mysql123
+database=school
+EOF
 
-npm install express mysql cors nodemon
-
-### MYSQL Configuration
-``` bash
-CREATE DATABASE school;
-
-USE school;
-
-CREATE TABLE student (id INT AUTO_INCREMENT PRIMARY KEY, name varchar(40), roll_number int, class varchar(16));
-
-CREATE TABLE teacher (id INT AUTO_INCREMENT PRIMARY KEY, name varchar(40), subject varchar(40), class varchar(16));
+npm install
+# Start backend with PM2 (production)
+pm2 start server.js --name backend --env production
+pm2 save
+pm2 startup systemd
+# follow the printed command from pm2 startup to enable the service
 ```
-### Backend-
 
-``` bash
-Install nodejs npm install dotenv Modify the .env and do the changes for database
+3) Test locally on the EC2 instance
 
-npm install -g pm2
+```bash
+# API check
+curl -sS http://127.0.0.1:3500/teacher
 
-pm2 start npm --name backend -- start
+# From your laptop open:
+# http://EC2_PUBLIC_IP
 ```
-Frontend Modify the .env file and update the backend api endpoint
+
+
+

@@ -1,4 +1,6 @@
 const express = require('express');
+const path = require('path');
+const fs = require('fs');
 const mysql = require('mysql2/promise'); // Use mysql2/promise for async/await support
 const cors = require('cors');
 const dotenv = require('dotenv');
@@ -160,3 +162,13 @@ app.delete('/teacher/:id', async (req, res) => {
 app.listen(3500, () => {
     console.log("listening on Port 3500");
 });
+
+// If a frontend build exists, serve it from the backend. This enables single-VM deployments
+// where the backend serves the built React app (no separate nginx required).
+const buildPath = path.join(__dirname, '../frontend/build');
+if (fs.existsSync(buildPath)) {
+    app.use(express.static(buildPath));
+    app.get('*', (req, res) => {
+        res.sendFile(path.join(buildPath, 'index.html'));
+    });
+}
