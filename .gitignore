@@ -1,0 +1,8 @@
+node_modules/
+frontend/build/
+build/
+.env
+.DS_Store
+mysql-data/
+npm-debug.log
+yarn-error.log
